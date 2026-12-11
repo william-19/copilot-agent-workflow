@@ -1,6 +1,6 @@
 # Spec-Driven Agent Loop with Copilot SDK — Workflow Design
 
-_Last updated: 2026-11-27_
+_Last updated: 2026-12-11_
 
 ## Overview
 
@@ -337,6 +337,63 @@ Review rv = reviewStage.run(spec, git.diff());   // read-only session
 if (!rv.pass()) { plan.addTasks(rv.findings()); /* loop again, max 2 rounds */ }
 ciStage.runUntilGreen(maxAttempts = 3);          // trigger, poll, classify, fix
 ```
+
+## Alternatives: Claude Code and pstack
+
+Claude Code ships most of this loop as built-in commands, and pstack is the community skill stack closest to this design. The plan is to keep the Copilot SDK orchestrator as the outer loop, because it holds the gates, CI adapters and audit trail, and to borrow pstack's playbooks for the agents inside it.
+
+### Same workflow on Claude Code
+
+| Stage in this design | Copilot SDK (this design) | Claude Code built-in |
+| --- | --- | --- |
+| Build-and-test loop | Orchestrator retry loop + deterministic verifier | `/goal`: an evaluator model checks the stop condition each turn; works best with deterministic criteria |
+| CI fix loop | `CiProvider` adapters, polling, Fixer agent | `/loop 5m check my PR, address review comments, and fix failing CI`; `/schedule` runs it in the cloud |
+| Read-only Reviewer | Separate session with write tools blocked by hooks | Fresh-context review via the built-in `/code-review` skill or GitHub Code Review |
+| Definition of done | `Verifier.java` | Skills that encode quantitative checks (tests, console errors, scores) |
+| Unattended runs | Server + `state.json` state machine | `/schedule` + `/goal` + skills + auto mode |
+| Programmatic control | Copilot SDK | Claude Agent SDK, or headless `claude -p` |
+
+**Trade-off:** Claude Code needs far less orchestration code, but more of each decision is judged by a model. The Copilot SDK needs more code, but every gate is deterministic and auditable. Whichever runtime is used, keep the rule *agents propose, code decides*: on Claude Code, put the real test and lint commands in the skill or `/goal` criteria instead of relying on the evaluator's judgement.
+
+### Skill stacks compared
+
+| Stack | Author | Focus | Fit for this design |
+| --- | --- | --- | --- |
+| gstack | Garry Tan | A whole "virtual team" sprint: office hours, CEO / eng / design plan reviews, review, QA in a real browser, ship | Best for fast product building; heavy and browser-centred |
+| pstack | Lauren Tan (Cursor); community port by Michael Denyer | Concise, simple, verified code: reproduce, plan, delegate, independent review, evidence | **Closest match** to the spec → build → verify loop |
+| tstack | Theo (t3dotgg) | PR workflow: file, babysit, council review, merge | Useful ideas for Stage 6; small scope; some skills need other providers' models |
+
+### pstack mapped to this design
+
+| pstack skill | What it does | Where it fits |
+| --- | --- | --- |
+| `poteto-mode` | Entry point; picks a playbook (bug fix, feature, refactor, investigation, PR maintenance, ship) | The pattern for role prompts in `prompts/` |
+| `architect` | Plans changes that cross functions before implementation | Planner (Stage 3) |
+| `arena`, `swarm` | Delegate work to parallel subagents | Optional: parallel attempts in the build loop |
+| `how`, `why` | Investigate behaviour and root cause | Fixer: find the cause before changing code |
+| `interrogate` | Independent review | Reviewer checklist (Stage 5) |
+| `unslop` | Simplify and clean up generated code | Extra step after a task passes, before review |
+| `babysit` | Keep a PR moving through review and CI | CI loop (Stage 6) |
+| `show-me-your-work` | Evidence trail of what was done | Feeds the run log and the PR description |
+| `create-formal-verification-skill` | Checks concurrency bugs and invariants that tests can't reach | Optional, for high-risk logic |
+
+The principle worth adopting everywhere: a bug fix is done only when there is **failing evidence before and passing evidence after**.
+
+### pstack adoption plan
+
+1. **Sandbox trial.** Install the port in Copilot CLI on a personal sandbox repo: `copilot plugin marketplace add michael-denyer/pstack-claude`, then `copilot plugin install pstack@pstack-claude`. Pin the version and read every `SKILL.md` before running it.
+2. **Measure.** Run 3–5 representative tasks with and without pstack. Compare pass rate within 3 attempts, reviewer findings, and premium-request use.
+3. **Borrow, don't wrap.** Copy the useful playbooks into `prompts/builder.md`, `reviewer.md` and `fixer.md`, keeping the MIT notice. Skills imported from Cursor's own kits have separate licences, so check before copying them.
+4. **Stay explicit in the orchestrator.** Don't enable pstack's session-start routing hook inside the server pipeline. Each stage calls the behaviour it needs, so gates and permissions stay under orchestrator control.
+
+**Caveats**
+
+- It's a community port of a Cursor-owned original, maintained by one person, so updates are not guaranteed.
+- The routing hook sends every request through `poteto-mode`, even small ones.
+- Multi-agent roles on top-tier models at high reasoning effort use premium requests quickly.
+- Everything the skills read, including transcripts, goes to the model provider. Get approval before using it on internal code.
+
+**Sources:** [Claude: Getting started with loops](https://claude.com/blog/getting-started-with-loops) · [pstack-claude](https://github.com/michael-denyer/pstack-claude) · [pstack upstream (Cursor)](https://github.com/cursor/plugins/tree/main/pstack) · [gstack](https://github.com/garrytan/gstack) · [tstack](https://github.com/t3dotgg/tstack)
 
 ## Rollout and open questions
 
